@@ -266,39 +266,79 @@ class BackupController extends Controller
         return redirect()->route('backups.index')->with('success', "ปรับปรุงสถานะระบบ Auto-Backup เป็น{$actionText}เรียบร้อยแล้ว");
     }
 
+    private function createMysqlDefaultsFile(string $host, string $port, string $username, string $password): ?string
+    {
+        $tmpFile = @tempnam(sys_get_temp_dir(), 'thc_my_');
+        if ($tmpFile === false) {
+            return null;
+        }
+
+        $escapeIni = static function (string $val): string {
+            return '"' . str_replace(['\\', '"', "\r", "\n"], ['\\\\', '\\"', '', ''], $val) . '"';
+        };
+
+        $content = "[client]\n"
+            . "host=" . $escapeIni($host) . "\n"
+            . "port=" . $escapeIni($port) . "\n"
+            . "user=" . $escapeIni($username) . "\n"
+            . "password=" . $escapeIni($password) . "\n"
+            . "default-character-set=utf8mb4\n";
+
+        if (@file_put_contents($tmpFile, $content) === false) {
+            @unlink($tmpFile);
+            return null;
+        }
+        @chmod($tmpFile, 0600);
+
+        return $tmpFile;
+    }
+
     private function performDump(string $outputPath, string $scope): bool
     {
-        $host = config('database.connections.mysql.host', '192.168.2.10');
-        $port = config('database.connections.mysql.port', '3306');
-        $database = config('database.connections.mysql.database', 'c3thchospital');
-        $username = config('database.connections.mysql.username', 'chang');
-        $password = config('database.connections.mysql.password', 'chang11143');
+        $host = (string) config('database.connections.mysql.host', '127.0.0.1');
+        $port = (string) config('database.connections.mysql.port', '3306');
+        $database = (string) config('database.connections.mysql.database', '');
+        $username = (string) config('database.connections.mysql.username', '');
+        $password = (string) config('database.connections.mysql.password', '');
 
         $mysqldumpPath = env('MYSQLDUMP_PATH', 'E:/xampp/mysql/bin/mysqldump.exe');
 
-        // Check if mysqldump CLI exists
-        if (File::exists($mysqldumpPath) && function_exists('exec')) {
+        // Check if mysqldump CLI exists and database config is valid
+        if ($database !== '' && $username !== '' && File::exists($mysqldumpPath) && function_exists('exec')) {
             $tableArgs = '';
             if ($scope === 'it_tables') {
                 $tables = DB::select("SHOW TABLES LIKE 'it_%'");
                 $tableNames = array_map(function ($t) {
-                    return array_values((array)$t)[0];
+                    return (string) array_values((array)$t)[0];
                 }, $tables);
 
                 // Exclude transient/session/cache tables to prevent logout on restore
                 $excluded = ['it_sessions', 'it_cache', 'it_cache_locks', 'it_jobs', 'it_failed_jobs', 'it_job_batches'];
                 $tableNames = array_values(array_filter($tableNames, function ($t) use ($excluded) {
-                    return !in_array($t, $excluded);
+                    return !in_array($t, $excluded, true) && preg_match('/^[A-Za-z0-9_]+$/', $t) === 1;
                 }));
 
-                $tableArgs = implode(' ', $tableNames);
+                $tableArgs = implode(' ', array_map('escapeshellarg', $tableNames));
             }
 
-            $cmd = "\"{$mysqldumpPath}\" --host={$host} --port={$port} --user={$username} --password={$password} --default-character-set=utf8mb4 --single-transaction --quick {$database} {$tableArgs} > \"{$outputPath}\" 2>&1";
-            exec($cmd, $output, $returnVar);
+            $defaultsFile = $this->createMysqlDefaultsFile($host, $port, $username, $password);
+            if ($defaultsFile !== null) {
+                try {
+                    $cmd = escapeshellarg($mysqldumpPath)
+                        . ' --defaults-extra-file=' . escapeshellarg($defaultsFile)
+                        . ' --single-transaction --quick '
+                        . escapeshellarg($database)
+                        . ($tableArgs !== '' ? ' ' . $tableArgs : '')
+                        . ' --result-file=' . escapeshellarg($outputPath)
+                        . ' 2>&1';
+                    exec($cmd, $output, $returnVar);
 
-            if ($returnVar === 0 && File::exists($outputPath) && File::size($outputPath) > 0) {
-                return true;
+                    if ($returnVar === 0 && File::exists($outputPath) && File::size($outputPath) > 0) {
+                        return true;
+                    }
+                } finally {
+                    @unlink($defaultsFile);
+                }
             }
         }
 
@@ -371,19 +411,30 @@ class BackupController extends Controller
 
     private function performRestore(string $sqlFilePath): bool
     {
-        $host = config('database.connections.mysql.host', '192.168.2.10');
-        $port = config('database.connections.mysql.port', '3306');
-        $database = config('database.connections.mysql.database', 'c3thchospital');
-        $username = config('database.connections.mysql.username', 'chang');
-        $password = config('database.connections.mysql.password', 'chang11143');
+        $host = (string) config('database.connections.mysql.host', '127.0.0.1');
+        $port = (string) config('database.connections.mysql.port', '3306');
+        $database = (string) config('database.connections.mysql.database', '');
+        $username = (string) config('database.connections.mysql.username', '');
+        $password = (string) config('database.connections.mysql.password', '');
 
         $mysqlPath = env('MYSQL_PATH', 'E:/xampp/mysql/bin/mysql.exe');
 
-        if (File::exists($mysqlPath) && function_exists('exec')) {
-            $cmd = "\"{$mysqlPath}\" --host={$host} --port={$port} --user={$username} --password={$password} --default-character-set=utf8mb4 {$database} < \"{$sqlFilePath}\" 2>&1";
-            exec($cmd, $output, $returnVar);
-            if ($returnVar === 0) {
-                return true;
+        if ($database !== '' && $username !== '' && File::exists($mysqlPath) && function_exists('exec')) {
+            $defaultsFile = $this->createMysqlDefaultsFile($host, $port, $username, $password);
+            if ($defaultsFile !== null) {
+                try {
+                    $cmd = escapeshellarg($mysqlPath)
+                        . ' --defaults-extra-file=' . escapeshellarg($defaultsFile)
+                        . ' ' . escapeshellarg($database)
+                        . ' < ' . escapeshellarg($sqlFilePath)
+                        . ' 2>&1';
+                    exec($cmd, $output, $returnVar);
+                    if ($returnVar === 0) {
+                        return true;
+                    }
+                } finally {
+                    @unlink($defaultsFile);
+                }
             }
         }
 

@@ -476,14 +476,15 @@ class HardwareAuditApiController extends Controller
             $audit->save();
         }
 
-        try {
-            AuditLog::create([
-                'user_id' => $userId,
-                'action' => 'approve_hardware_audit_api',
-                'description' => "อนุมัติข้อมูลสเปกเครื่อง {$audit->hostname} (ID: {$audit->id})",
-                'ip_address' => $request->ip(),
-            ]);
-        } catch (\Throwable $e) {}
+        AuditLog::record(
+            'approve',
+            'hardware_audits',
+            "อนุมัติข้อมูลสเปกเครื่อง {$audit->hostname} (ID: {$audit->id}) ผ่าน API",
+            $audit,
+            null,
+            null,
+            $request
+        );
 
         return response()->json([
             'success' => true,

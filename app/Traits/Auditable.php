@@ -49,6 +49,9 @@ trait Auditable
                 $newValues[$key] = $model->getAttribute($key);
             }
 
+            $oldValues = $model->filterAuditAttributes($oldValues);
+            $newValues = $model->filterAuditAttributes($newValues);
+
             AuditLog::record('update', $module, $desc, $model, $oldValues, $newValues);
         });
 
@@ -149,9 +152,33 @@ trait Auditable
             'updated_at',
             'password',
             'remember_token',
+            'mfa_secret',
+            'password_setup_token',
             'google_client_secret',
             'thaid_client_secret',
+            'mail_password',
+            'hosxp_db_password',
+            'moph_notify_secret_key',
+            'moph_alert_secret_key',
+            'line_notify_token',
+            'line_oa_channel_access_token',
+            'hardware_audit_api_token',
         ];
+
+        // Also redact secret values when auditing SystemSetting key-value rows
+        $settingKeyRaw = $attributes['key'] ?? ($this->key ?? null);
+        if (is_string($settingKeyRaw) && $settingKeyRaw !== '') {
+            $settingKey = strtolower($settingKeyRaw);
+            if (
+                str_contains($settingKey, 'password') ||
+                str_contains($settingKey, 'secret') ||
+                str_contains($settingKey, 'token')
+            ) {
+                if (array_key_exists('value', $attributes)) {
+                    $attributes['value'] = '[REDACTED]';
+                }
+            }
+        }
 
         foreach ($ignored as $key) {
             unset($attributes[$key]);

@@ -58,10 +58,9 @@ class MophNotifyService
             Log::warning("MOPH Notify Flex Message failed (Status: {$result['status']}), attempting automatic Plain Text fallback...");
 
             $altText = $payload['messages'][0]['altText'] ?? '🔔 แจ้งเตือนจากระบบสารสนเทศ รพ.ทุ่งหัวช้าง';
-            $fallbackPayload = [
-                'messages' => [
-                    ['type' => 'text', 'text' => $altText]
-                ]
+            $fallbackPayload = $payload;
+            $fallbackPayload['messages'] = [
+                ['type' => 'text', 'text' => $altText]
             ];
             $fallbackResult = self::executeHttpSend($fallbackPayload, $endpoint, $clientKey, $secretKey);
             if ($fallbackResult['success']) {

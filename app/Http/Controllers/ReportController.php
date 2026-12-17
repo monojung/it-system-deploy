@@ -283,7 +283,9 @@ class ReportController extends Controller
         $rentedTotal = (clone $rentalBaseQuery)->count();
         $rentedPrinters = (clone $rentalBaseQuery)->where(function ($q) {
             $q->whereHas('deviceType', function ($dq) {
-                $dq->where('code', 'PRINTER')->orWhere('name', 'like', '%ปริ้น%')->orWhere('name', 'like', '%พิมพ์%');
+                $dq->whereIn('code', ['PRN', 'PRINTER', 'THM', 'DOT'])
+                    ->orWhere('name', 'like', '%ปริ้น%')
+                    ->orWhere('name', 'like', '%พิมพ์%');
             })->orWhere('name', 'like', '%ปริ้น%')
               ->orWhere('name', 'like', '%พิมพ์%')
               ->orWhere('brand', 'like', '%Fuji%')

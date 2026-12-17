@@ -309,8 +309,13 @@ class AssetBorrowController extends Controller
             'เคส / กระเป๋าใส่อุปกรณ์',
         ];
 
-        // Parse current accessories
-        $currentAcc = array_map('trim', explode(',', $borrow->accessories ?? ''));
+        // Parse current accessories safely (accessor returns array)
+        $rawAccessories = $borrow->accessories;
+        if (is_array($rawAccessories)) {
+            $currentAcc = array_values(array_filter(array_map('trim', $rawAccessories)));
+        } else {
+            $currentAcc = array_values(array_filter(array_map('trim', explode(',', (string) ($rawAccessories ?? '')))));
+        }
 
         return view('asset_borrows.edit', compact(
             'borrow',
@@ -344,11 +349,11 @@ class AssetBorrowController extends Controller
             'notes' => 'nullable|string|max:1000',
         ]);
 
-        $accList = $request->input('accessories', []);
+        $accList = array_values(array_filter(array_map('trim', (array) $request->input('accessories', []))));
         if ($request->filled('accessories_other')) {
-            $accList[] = trim($request->input('accessories_other'));
+            $accList[] = trim((string) $request->input('accessories_other'));
         }
-        $accessoriesStr = !empty($accList) ? implode(', ', $accList) : null;
+        $accessoriesVal = !empty($accList) ? array_values(array_unique($accList)) : null;
 
         $borrow->update([
             'asset_id' => $validated['asset_id'],
@@ -356,10 +361,10 @@ class AssetBorrowController extends Controller
             'department_id' => $validated['department_id'],
             'contact_phone' => $validated['contact_phone'],
             'purpose' => $validated['purpose'],
-            'location_used' => $validated['location_used'],
+            'location_used' => $validated['location_used'] ?? null,
             'borrow_date' => $validated['borrow_date'],
             'expected_return_date' => $validated['expected_return_date'],
-            'accessories' => $accessoriesStr,
+            'accessories' => $accessoriesVal,
             'notes' => $validated['notes'] ?? null,
         ]);
 
@@ -517,6 +522,13 @@ class AssetBorrowController extends Controller
             'dispatcher',
             'receiver'
         ])->findOrFail($id);
+
+        $user = Auth::user();
+        if ($user && $user->isUser()) {
+            if ($borrow->user_id !== $user->id && $borrow->department_id !== $user->department_id) {
+                abort(403, 'ท่านไม่มีสิทธิ์พิมพ์เอกสารคำขอยืมของผู้อื่น');
+            }
+        }
 
         return view('asset_borrows.print', compact('borrow'));
     }

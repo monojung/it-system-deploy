@@ -792,7 +792,7 @@ class HardwareAuditController extends Controller
 
         // Fleet scope: All active computers (PC, Notebook, All-in-One, Server)
         $fleetQuery = Asset::whereHas('deviceType', function ($q) {
-            $q->whereIn('code', ['PC', 'NB', 'AIO', 'SERVER'])
+            $q->whereIn('code', ['PC', 'NB', 'AIO', 'SRV', 'SERVER'])
               ->orWhere('name', 'like', '%คอมพิวเตอร์%')
               ->orWhere('name', 'like', '%โน้ตบุ๊ก%')
               ->orWhere('name', 'like', '%Server%');
@@ -1132,8 +1132,6 @@ class HardwareAuditController extends Controller
             'model' => !empty($validated['model']) ? $validated['model'] : $audit->model,
             'serial_number' => !empty($validated['serial_number']) ? $validated['serial_number'] : $audit->serial_number,
             'hardware_id' => !empty($validated['hardware_id']) ? $validated['hardware_id'] : $audit->hardware_id,
-            'price' => $validated['price'] ?? null,
-            'notes' => $validated['notes'] ?? null,
             'cpu_model' => $audit->cpu_model,
             'cpu_speed' => $audit->cpu_speed,
             'ram_capacity' => $audit->ram_capacity,
@@ -1920,7 +1918,7 @@ class HardwareAuditController extends Controller
 
         // Also query active computers in it_assets not yet in targets
         $computerAssets = Asset::whereHas('deviceType', function ($q) {
-                $q->whereIn('code', ['PC', 'NB', 'AIO', 'SERVER'])
+                $q->whereIn('code', ['PC', 'NB', 'AIO', 'SRV', 'SERVER'])
                   ->orWhere('name', 'like', '%คอมพิวเตอร์%');
             })
             ->where('status', 'active')
@@ -2187,7 +2185,7 @@ class HardwareAuditController extends Controller
             ->where('status', 'active')
             ->where(function ($q) {
                 $q->whereHas('deviceType', function ($sub) {
-                    $sub->whereIn('code', ['PC', 'NB', 'AIO', 'SERVER'])
+                    $sub->whereIn('code', ['PC', 'NB', 'AIO', 'SRV', 'SERVER'])
                         ->orWhere('name', 'like', '%คอมพิวเตอร์%')
                         ->orWhere('name', 'like', '%โน้ตบุ๊ก%')
                         ->orWhere('name', 'like', '%Server%');

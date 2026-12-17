@@ -14,8 +14,8 @@ use App\Http\Controllers\Api\HardwareAuditApiController;
 |
 */
 
-// Hardware Audit REST API Suite
-Route::prefix('hardware-audits')->group(function () {
+// Hardware Audit REST API Suite (Protected via X-API-Token / Bearer Token or IT Staff Session)
+Route::prefix('hardware-audits')->middleware(['hardware.audit.api'])->group(function () {
     Route::get('/', [HardwareAuditApiController::class, 'index'])->name('api.hardware-audits.index');
     Route::post('/', [HardwareAuditApiController::class, 'submit'])->name('api.hardware-audits.store');
     Route::get('/stats', [HardwareAuditApiController::class, 'stats'])->name('api.hardware-audits.stats');
@@ -38,4 +38,6 @@ Route::prefix('hardware-audits')->group(function () {
 });
 
 // Backward compatibility alias endpoints
-Route::match(['get', 'post'], '/hardware-audit/submit', [HardwareAuditApiController::class, 'submit'])->name('api.hardware-audit.submit');
+Route::match(['get', 'post'], '/hardware-audit/submit', [HardwareAuditApiController::class, 'submit'])
+    ->middleware(['hardware.audit.api'])
+    ->name('api.hardware-audit.submit');

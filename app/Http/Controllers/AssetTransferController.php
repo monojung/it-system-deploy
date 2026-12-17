@@ -277,10 +277,32 @@ class AssetTransferController extends Controller
     }
 
     /**
+     * Object-level authorization check for regular users (prevents cross-department IDOR).
+     */
+    protected function authorizeTransferAccess(AssetTransfer $assetTransfer): void
+    {
+        $user = Auth::user();
+        if (!$user || !$user->isUser()) {
+            return;
+        }
+
+        $isOwner = ($assetTransfer->user_id !== null && (int) $assetTransfer->user_id === (int) $user->id);
+        $isDeptInvolved = ($user->department_id !== null) && (
+            (int) $assetTransfer->from_department_id === (int) $user->department_id ||
+            (int) $assetTransfer->to_department_id === (int) $user->department_id
+        );
+
+        if (!$isOwner && !$isDeptInvolved) {
+            abort(403, 'ท่านมีสิทธิ์เข้าถึงเฉพาะรายการย้ายครุภัณฑ์ของตนเองหรือแผนกของท่านเท่านั้น');
+        }
+    }
+
+    /**
      * Display the specified asset transfer.
      */
     public function show(AssetTransfer $assetTransfer)
     {
+        $this->authorizeTransferAccess($assetTransfer);
         $assetTransfer->load(['asset.deviceType', 'fromDepartment', 'toDepartment', 'user', 'technician']);
         $technicians = User::whereIn('role', ['super_admin', 'admin', 'technician'])->where('is_active', true)->orderBy('name')->get();
 
@@ -479,6 +501,7 @@ class AssetTransferController extends Controller
      */
     public function print(AssetTransfer $assetTransfer)
     {
+        $this->authorizeTransferAccess($assetTransfer);
         $assetTransfer->load(['asset.deviceType', 'fromDepartment', 'toDepartment', 'user', 'technician']);
         return view('asset_transfers.print', compact('assetTransfer'));
     }
@@ -488,7 +511,18 @@ class AssetTransferController extends Controller
      */
     public function exportCsv(Request $request)
     {
+        $user = Auth::user();
         $query = AssetTransfer::with(['asset.deviceType', 'fromDepartment', 'toDepartment', 'user', 'technician'])->latest();
+
+        if ($user && $user->isUser()) {
+            $query->where(function ($q) use ($user) {
+                $q->where('user_id', $user->id);
+                if ($user->department_id) {
+                    $q->orWhere('from_department_id', $user->department_id)
+                      ->orWhere('to_department_id', $user->department_id);
+                }
+            });
+        }
 
         if ($request->filled('status')) {
             $query->where('status', $request->status);

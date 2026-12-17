@@ -376,7 +376,7 @@ class AssetController extends Controller
             'department_id' => 'nullable|exists:it_departments,id',
             'location_detail' => 'nullable|string|max:255',
             'custodian_name' => 'nullable|string|max:255',
-            'status' => 'required|in:active,spare,repairing,broken,disposed',
+            'status' => 'required|in:active,spare,borrowed,repairing,broken,disposed',
             'purchase_date' => 'nullable|date',
             'price' => 'nullable|numeric|min:0',
             'warranty_expire_date' => 'nullable|date',
@@ -515,7 +515,7 @@ class AssetController extends Controller
             'department_id' => 'nullable|exists:it_departments,id',
             'location_detail' => 'nullable|string|max:255',
             'custodian_name' => 'nullable|string|max:255',
-            'status' => 'required|in:active,spare,repairing,broken,disposed',
+            'status' => 'required|in:active,spare,borrowed,repairing,broken,disposed',
             'purchase_date' => 'nullable|date',
             'price' => 'nullable|numeric|min:0',
             'warranty_expire_date' => 'nullable|date',
@@ -1165,6 +1165,11 @@ class AssetController extends Controller
      */
     public function barcode(Request $request, Asset $asset)
     {
+        $user = Auth::user();
+        if ($user && $user->isUser() && $asset->department_id !== $user->department_id) {
+            abort(403, 'คุณมีสิทธิ์เข้าถึงเฉพาะข้อมูลครุภัณฑ์ประจำแผนกของคุณเท่านั้น');
+        }
+
         $code = $asset->it_code ?: ($asset->asset_code ?: 'ASSET');
         $svg = \App\Services\BarcodeService::generateSvg($code, 55, 2, true);
 

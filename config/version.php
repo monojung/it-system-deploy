@@ -11,10 +11,10 @@ return [
     |
     */
 
-    'version' => env('APP_VERSION', '2.15.10'),
-    'release_name' => 'Thung Hua Chang IT Service Platform (Isolated Page Boundaries for Standard & External vs Memo v2.15.10)',
-    'release_date' => '2026-11-24',
-    'build' => '20261124.7',
+    'version' => env('APP_VERSION', '2.16.0'),
+    'release_name' => 'Thung Hua Chang IT Service Platform (Comprehensive Security Hardening & Stability Fixes v2.16.0)',
+    'release_date' => '2026-12-17',
+    'build' => '20261217.1',
     'environment' => env('APP_ENV', 'production'),
 
     /*
@@ -39,6 +39,18 @@ return [
     |
     */
     'changelog' => [
+        '2.16.0' => [
+            'date' => '2026-12-17',
+            'badge' => 'Security Hardening & Bug Fixes v2.16.0',
+            'badge_color' => '#dc2626',
+            'title' => 'ยกระดับความปลอดภัยทั้งระบบ (Security Hardening) และแก้ไขบั๊กสำคัญระดับ Runtime',
+            'highlights' => [
+                'ความปลอดภัย Auth, Reset Password, MFA & OAuth: ปิดการเปิดเผยลิงก์ตั้งรหัสผ่านในหน้าเว็บ, ป้องกันการข้าม MFA หลังรีเซ็ตรหัสผ่าน, เพิ่ม Rate Limit ให้ MFA/Reset, ตรวจ Google One-Tap Audience/Email Verified และ ThaID OAuth State',
+                'ป้องกัน REST API & Server Endpoints: เพิ่ม Middleware ตรวจ X-API-Token / IT Staff Session สำหรับ /api/hardware-audits/*, เปิด CSRF คืนให้จุดอัปเดตระบบ, ปิดการเผย Default Key & Stack Trace ใน /server-init และป้องกัน Zip-Slip Traversal',
+                'ความปลอดภัยไฟล์, SQL, Backup & IDOR: ย้ายไฟล์ผลลัพธ์/ตัวอย่างคำขอข้อมูลลง Private Storage พร้อม Allowlist นามสกุล, เสริม SQL Read-Only Guard ป้องกัน Stacked/Obfuscated Queries, ปลอดภัยคำสั่ง mysqldump ด้วย --defaults-extra-file และปิดช่องโหว่ IDOR ข้ามแผนกใน Repairs/Transfers/Borrows/Assets',
+                'แก้ไขบั๊กสำคัญ 4 จุด: แก้ TypeError ใน SystemUpdateService::executeUpdate() และ AssetBorrowController::edit()/update(), รักษาค่า cid ใน MOPH Alert Fallback, และปรับรหัสสถานะ/ประเภทอุปกรณ์ (repairing/broken/borrowed/SRV/PRN) ให้ตรงกันทั้งระบบ',
+            ],
+        ],
         '2.15.10' => [
             'date' => '2026-11-24',
             'badge' => 'Isolated Page Boundaries v2.15.10',

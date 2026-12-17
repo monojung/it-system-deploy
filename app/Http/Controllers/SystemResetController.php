@@ -373,8 +373,8 @@ class SystemResetController extends Controller
                 AgentCommand::query()->delete();
                 HardwareAudit::query()->delete();
 
-                // Revert any borrowed or transfer-pending assets back to active
-                Asset::whereIn('status', ['borrowed', 'in_repair', 'moving'])->update(['status' => 'active']);
+                // Revert any borrowed, repairing, or transfer-pending assets back to active
+                Asset::whereIn('status', ['borrowed', 'repairing', 'in_repair', 'moving'])->update(['status' => 'active']);
                 Asset::whereNotNull('hardware_id')->update(['hardware_id' => null]);
 
                 // Clear operational storage upload directories
@@ -764,8 +764,8 @@ class SystemResetController extends Controller
                 'color' => '#10b981',
                 'count' => Asset::count(),
                 'active' => Asset::where('status', 'active')->count(),
-                'in_repair' => Asset::where('status', 'in_repair')->count(),
-                'damaged' => Asset::where('status', 'damaged')->count(),
+                'in_repair' => Asset::whereIn('status', ['repairing', 'in_repair'])->count(),
+                'damaged' => Asset::whereIn('status', ['broken', 'damaged'])->count(),
                 'borrowed' => Asset::where('status', 'borrowed')->count(),
                 'last_activity' => Asset::latest('updated_at')->value('updated_at')?->diffForHumans() ?? '-',
             ],

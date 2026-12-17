@@ -12,8 +12,6 @@ class VerifyCsrfToken extends Middleware
      * @var array<int, string>
      */
     protected $except = [
-        'system-updates/apply',
-        'system-updates/upload-patch',
         'api/hardware-audit/*',
         'hardware-audit/submit',
         'hardware-audit/agent-command*',

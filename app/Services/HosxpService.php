@@ -17,11 +17,11 @@ class HosxpService
     public function __construct()
     {
         $this->config = [
-            'host' => SystemSetting::get('hosxp_db_host', '192.168.2.10'),
-            'port' => SystemSetting::get('hosxp_db_port', '3306'),
-            'database' => SystemSetting::get('hosxp_db_name', 'c3thchospital'),
-            'username' => SystemSetting::get('hosxp_db_user', 'chang'),
-            'password' => SystemSetting::get('hosxp_db_password', 'chang11143'),
+            'host' => SystemSetting::get('hosxp_db_host', env('HOSXP_DB_HOST', '127.0.0.1')),
+            'port' => SystemSetting::get('hosxp_db_port', env('HOSXP_DB_PORT', '3306')),
+            'database' => SystemSetting::get('hosxp_db_name', env('HOSXP_DB_NAME', '')),
+            'username' => SystemSetting::get('hosxp_db_user', env('HOSXP_DB_USER', '')),
+            'password' => SystemSetting::get('hosxp_db_password', env('HOSXP_DB_PASSWORD', '')),
         ];
     }
 

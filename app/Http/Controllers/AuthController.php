@@ -238,19 +238,11 @@ class AuthController extends Controller
     {
         $email = session('registered_email') ?: $request->query('email', '');
         $name = session('registered_name', '');
-        $devSetupUrl = session('dev_setup_url');
+        $isLogMailer = in_array(config('mail.default'), ['log', 'array'], true);
 
-        if (!empty($email)) {
-            $user = User::where('email', $email)->first();
-            if ($user && !empty($user->password_setup_token)) {
-                $devSetupUrl = route('auth.setup-password', ['token' => $user->password_setup_token]);
-                if (empty($name)) {
-                    $name = $user->name;
-                }
-            }
-        }
-
-        $isLogMailer = config('mail.default') === 'log';
+        // Security: Never query password_setup_token by URL email parameter.
+        // Only expose a flashed setup URL in local development when using log/array mailer.
+        $devSetupUrl = (app()->isLocal() && $isLogMailer) ? session('dev_setup_url') : null;
 
         return view('auth.verify_notice', compact('email', 'name', 'devSetupUrl', 'isLogMailer'));
     }
@@ -268,6 +260,15 @@ class AuthController extends Controller
         ]);
 
         $email = strtolower(trim($request->email));
+        $throttleKey = 'pwsetup|' . $email . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            return back()->withErrors([
+                'email' => "ขอส่งลิงก์บ่อยเกินกำหนด กรุณารออีก {$seconds} วินาทีก่อนลองใหม่",
+            ]);
+        }
+        RateLimiter::hit($throttleKey, 60);
+
         $user = User::where('email', $email)->first();
 
         if (!$user) {
@@ -296,12 +297,16 @@ class AuthController extends Controller
 
         AuditLog::record('resend_setup_link', 'auth', "ขอส่งลิงก์ตั้งรหัสผ่านใหม่ ({$user->email})", $user);
 
-        return redirect()->route('auth.verify-notice')->with([
+        $flashData = [
             'registered_email' => $user->email,
             'registered_name' => $user->name,
-            'dev_setup_url' => $setupUrl,
             'success' => "ส่งลิงก์ยืนยันและตั้งรหัสผ่านไปยัง {$user->email} เรียบร้อยแล้ว",
-        ]);
+        ];
+        if (app()->isLocal() && in_array(config('mail.default'), ['log', 'array'], true)) {
+            $flashData['dev_setup_url'] = $setupUrl;
+        }
+
+        return redirect()->route('auth.verify-notice')->with($flashData);
     }
 
     /**
@@ -361,11 +366,23 @@ class AuthController extends Controller
             'is_active' => true,
         ]);
 
-        AuditLog::record('password_setup', 'auth', "ยืนยันอีเมลและตั้งรหัสผ่านครั้งแรกสำเร็จ ({$user->name})", $user);
+        AuditLog::record('password_setup', 'auth', "ยืนยันอีเมลและตั้งรหัสผ่านสำเร็จ ({$user->name})", $user);
 
-        // Auto login
+        // Security: Never bypass MFA when resetting/setting password on an MFA-protected account
+        if ($user->isMfaActive()) {
+            $request->session()->put('mfa_pending_user_id', $user->id);
+            $request->session()->put('mfa_provider', 'password_setup');
+            return redirect()->route('auth.mfa-challenge')
+                ->with('success', 'ตั้งรหัสผ่านใหม่สำเร็จ กรุณายืนยันรหัส 6 หลักจาก Google Authenticator เพื่อเข้าสู่ระบบ');
+        }
+
+        // Auto login (only for accounts without active MFA)
         Auth::login($user, true);
         $request->session()->regenerate();
+
+        if (!$user->onboarding_completed) {
+            return redirect()->route('auth.complete-profile');
+        }
 
         if ($user->isPendingApproval() || $user->isRejected()) {
             return redirect()->route('auth.pending-approval')->with('success', "🎉 ยินดีต้อนรับคุณ {$user->name}! กำหนดรหัสผ่านสำเร็จแล้ว ขณะนี้บัญชีของท่านอยู่ระหว่างรอผู้ดูแลระบบตรวจสอบยืนยันตัวตน");
@@ -399,6 +416,15 @@ class AuthController extends Controller
         ]);
 
         $email = strtolower(trim($request->email));
+        $throttleKey = 'pwreset|' . $email . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            return back()->withErrors([
+                'email' => "คุณขอรีเซ็ตรหัสผ่านบ่อยเกินกำหนด กรุณารออีก {$seconds} วินาทีก่อนลองใหม่",
+            ]);
+        }
+        RateLimiter::hit($throttleKey, 60);
+
         $user = User::where('email', $email)->first();
 
         if ($user) {
@@ -420,12 +446,16 @@ class AuthController extends Controller
 
             AuditLog::record('forgot_password', 'auth', "ขอรีเซ็ตรหัสผ่าน ({$user->email})", $user);
 
-            return redirect()->route('auth.verify-notice')->with([
+            $flashData = [
                 'registered_email' => $user->email,
                 'registered_name' => $user->name,
-                'dev_setup_url' => $setupUrl,
                 'success' => "ส่งลิงก์กำหนดรหัสผ่านใหม่ไปยังอีเมล {$user->email} เรียบร้อยแล้ว",
-            ]);
+            ];
+            if (app()->isLocal() && in_array(config('mail.default'), ['log', 'array'], true)) {
+                $flashData['dev_setup_url'] = $setupUrl;
+            }
+
+            return redirect()->route('auth.verify-notice')->with($flashData);
         }
 
         return redirect()->route('auth.verify-notice')->with([
@@ -612,13 +642,30 @@ class AuthController extends Controller
             }
 
             $googleData = $response->json();
+            $expectedClientId = setting('google_client_id') ?: config('services.google.client_id', '');
+            $tokenAud = (string) ($googleData['aud'] ?? '');
+            $tokenIss = (string) ($googleData['iss'] ?? '');
+            $emailVerified = $googleData['email_verified'] ?? false;
+
+            if (empty($expectedClientId) || empty($tokenAud) || !hash_equals((string) $expectedClientId, $tokenAud)) {
+                return response()->json(['success' => false, 'message' => 'Google Token Audience ไม่ตรงกับระบบนี้'], 401);
+            }
+
+            if (!empty($tokenIss) && !in_array($tokenIss, ['accounts.google.com', 'https://accounts.google.com'], true)) {
+                return response()->json(['success' => false, 'message' => 'Google Token Issuer ไม่ถูกต้อง'], 401);
+            }
+
+            if ($emailVerified !== true && $emailVerified !== 'true') {
+                return response()->json(['success' => false, 'message' => 'อีเมล Google ของท่านยังไม่ได้รับการยืนยันตัวตน'], 401);
+            }
+
             $googleId = $googleData['sub'] ?? null;
             $email = $googleData['email'] ?? null;
             $name = $googleData['name'] ?? 'ผู้ใช้งาน Google';
             $avatar = $googleData['picture'] ?? null;
 
-            if (empty($email)) {
-                return response()->json(['success' => false, 'message' => 'ไม่พบอีเมลจาก Google'], 400);
+            if (empty($email) || empty($googleId)) {
+                return response()->json(['success' => false, 'message' => 'ไม่พบข้อมูลบัญชีจาก Google'], 400);
             }
 
             $user = User::where('google_id', $googleId)
@@ -733,6 +780,13 @@ class AuthController extends Controller
         $code = $request->input('code');
         if (empty($code)) {
             return redirect()->route('login')->withErrors(['thaid' => 'ไม่พบรหัสการยืนยันจาก ThaID']);
+        }
+
+        // Verify OAuth CSRF state parameter
+        $expectedState = (string) $request->session()->pull('thaid_oauth_state', '');
+        $providedState = (string) $request->input('state', '');
+        if (empty($expectedState) || empty($providedState) || !hash_equals($expectedState, $providedState)) {
+            return redirect()->route('login')->withErrors(['thaid' => 'รหัสตรวจสอบความปลอดภัย (OAuth State) ไม่ถูกต้องหรือหมดอายุ กรุณาลองใหม่อีกครั้ง']);
         }
 
         $clientId = setting('thaid_client_id');
@@ -855,6 +909,14 @@ class AuthController extends Controller
 
         $user = User::findOrFail($userId);
 
+        $throttleKey = 'mfa|' . $user->id . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            return back()->withErrors([
+                'code' => "กรอกรหัสยืนยันตัวตนผิดเกินกำหนด กรุณารออีก {$seconds} วินาทีก่อนลองใหม่",
+            ]);
+        }
+
         $request->validate([
             'code' => 'required|string',
         ], [
@@ -865,15 +927,25 @@ class AuthController extends Controller
         $totpService = app(\App\Services\TotpService::class);
 
         if (!$user->mfa_secret || !$totpService->verifyOtp($user->mfa_secret, $code)) {
+            RateLimiter::hit($throttleKey, 60);
             return back()->withErrors(['code' => 'รหัสยืนยันตัวตน 6 หลักไม่ถูกต้อง หรือหมดอายุแล้ว กรุณาตรวจสอบเวลาในโทรศัพท์หรือแอป Google Authenticator']);
         }
 
+        RateLimiter::clear($throttleKey);
         $request->session()->forget(['mfa_pending_user_id', 'mfa_provider']);
 
         Auth::login($user, true);
         $request->session()->regenerate();
 
         AuditLog::record('mfa_verify', 'auth', "ยืนยันรหัสความปลอดภัย 2FA ด้วย Google Authenticator สำเร็จ ({$user->name})", $user, null, null, $request, $user);
+
+        if (!$user->onboarding_completed) {
+            return redirect()->route('auth.complete-profile');
+        }
+
+        if ($user->isPendingApproval() || $user->isRejected()) {
+            return redirect()->route('auth.pending-approval');
+        }
 
         return redirect()->intended(route('dashboard'))->with('success', "ยืนยันตัวตนสองชั้น (Google Authenticator MFA) สำเร็จ ยินดีต้อนรับ {$user->name}");
     }

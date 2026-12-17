@@ -22,13 +22,15 @@ class RepairController extends Controller
         $user = Auth::user();
         $query = Repair::with(['department', 'asset', 'technician', 'requester']);
 
-        // General user filter
-        if ($user->isUser() && $user->department_id) {
-            // Can choose to see all department tickets or own
-            if ($request->has('my_only')) {
+        // General user filter (enforced even if department_id is null or query attempts override)
+        if ($user->isUser()) {
+            if ($request->has('my_only') || !$user->department_id) {
                 $query->where('requester_id', $user->id);
             } else {
-                $query->where('department_id', $user->department_id);
+                $query->where(function ($q) use ($user) {
+                    $q->where('department_id', $user->department_id)
+                      ->orWhere('requester_id', $user->id);
+                });
             }
         }
 
@@ -37,7 +39,7 @@ class RepairController extends Controller
             $query->where('status', $request->status);
         }
 
-        if ($request->filled('department_id')) {
+        if ($request->filled('department_id') && !$user->isUser()) {
             $query->where('department_id', $request->department_id);
         }
 
@@ -111,7 +113,7 @@ class RepairController extends Controller
             'asset_id' => 'nullable|exists:it_assets,id',
             'other_device_info' => 'nullable|string|max:255',
             'location_detail' => 'nullable|string|max:255',
-            'attachment_image' => 'nullable|image|max:5120',
+            'attachment_image' => 'nullable|image|mimes:jpg,jpeg,png,gif,webp|max:5120',
         ]);
 
         $user = Auth::user();
@@ -145,12 +147,21 @@ class RepairController extends Controller
         }
         $ticketNumber = $prefix . $nextNum;
 
-        // Image upload
+        // Image upload (allowlisted extensions only)
         $imagePath = null;
         if ($request->hasFile('attachment_image')) {
             $file = $request->file('attachment_image');
-            $filename = 'repair_' . time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-            $file->move(public_path('uploads/repairs'), $filename);
+            $allowedImgExts = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+            $ext = strtolower($file->extension() ?: $file->getClientOriginalExtension());
+            if (!in_array($ext, $allowedImgExts, true)) {
+                return back()->withInput()->withErrors(['attachment_image' => 'รองรับเฉพาะไฟล์รูปภาพ jpg, jpeg, png, gif หรือ webp เท่านั้น']);
+            }
+            $filename = 'repair_' . time() . '_' . uniqid() . '.' . $ext;
+            $uploadDir = public_path('uploads/repairs');
+            if (!is_dir($uploadDir)) {
+                mkdir($uploadDir, 0755, true);
+            }
+            $file->move($uploadDir, $filename);
             $imagePath = 'uploads/repairs/' . $filename;
         }
 
@@ -201,8 +212,27 @@ class RepairController extends Controller
         return redirect()->route('repairs.show', $repair)->with('success', "สร้างรายการแจ้งซ่อมรหัส {$ticketNumber} สำเร็จ");
     }
 
+    /**
+     * Object-level authorization check (prevents cross-department IDOR for regular users)
+     */
+    protected function authorizeRepairAccess(Repair $repair): void
+    {
+        $user = Auth::user();
+        if (!$user || !$user->isUser()) {
+            return;
+        }
+
+        $isOwner = ($repair->requester_id !== null && (int) $repair->requester_id === (int) $user->id);
+        $isSameDepartment = ($user->department_id !== null && (int) $repair->department_id === (int) $user->department_id);
+
+        if (!$isOwner && !$isSameDepartment) {
+            abort(403, 'ท่านมีสิทธิ์เข้าถึงเฉพาะใบแจ้งซ่อมของตนเองหรือแผนกของท่านเท่านั้น');
+        }
+    }
+
     public function show(Repair $repair)
     {
+        $this->authorizeRepairAccess($repair);
         $repair->load(['department', 'asset.deviceType', 'technician', 'requester', 'logs.user', 'parts.sparePart', 'activeBorrow.asset.deviceType']);
 
         $technicians = User::whereIn('role', ['super_admin', 'admin', 'technician'])->where('is_active', true)->orderBy('name')->get();
@@ -213,14 +243,23 @@ class RepairController extends Controller
 
     public function edit(Repair $repair)
     {
+        $this->authorizeRepairAccess($repair);
+
+        $user = Auth::user();
         $departments = Department::where('is_active', true)->orderBy('name')->get();
-        $assets = Asset::with('deviceType')->orderBy('asset_code')->get();
+        $assetsQuery = Asset::with('deviceType')->orderBy('asset_code');
+        if ($user && $user->isUser() && $user->department_id) {
+            $assetsQuery->where('department_id', $user->department_id);
+        }
+        $assets = $assetsQuery->get();
 
         return view('repairs.edit', compact('repair', 'departments', 'assets'));
     }
 
     public function update(Request $request, Repair $repair)
     {
+        $this->authorizeRepairAccess($repair);
+
         $request->validate([
             'title' => 'required|string|max:255',
             'description' => 'required|string',
@@ -233,12 +272,33 @@ class RepairController extends Controller
             'location_detail' => 'nullable|string|max:255',
         ]);
 
-        $repair->update($request->only([
-            'title', 'description', 'department_id', 'urgency',
-            'requester_name', 'requester_phone', 'asset_id',
-            'other_device_info', 'location_detail',
-            'cause', 'solution', 'external_repair_detail'
-        ]));
+        $user = Auth::user();
+        if ($user && $user->isUser()) {
+            // Prevent regular users from re-assigning tickets/assets outside their own department or modifying IT resolution fields
+            if ($user->department_id && (int) $request->department_id !== (int) $user->department_id) {
+                abort(403, 'ท่านไม่สามารถย้ายใบแจ้งซ่อมข้ามแผนกได้');
+            }
+            if ($request->filled('asset_id')) {
+                $allowedAsset = Asset::where('id', $request->asset_id)
+                    ->where('department_id', $user->department_id)
+                    ->exists();
+                if (!$allowedAsset) {
+                    return back()->withInput()->withErrors(['asset_id' => 'ท่านสามารถเลือกเฉพาะครุภัณฑ์ในแผนกของท่านเท่านั้น']);
+                }
+            }
+            $repair->update($request->only([
+                'title', 'description', 'urgency',
+                'requester_name', 'requester_phone', 'asset_id',
+                'other_device_info', 'location_detail',
+            ]));
+        } else {
+            $repair->update($request->only([
+                'title', 'description', 'department_id', 'urgency',
+                'requester_name', 'requester_phone', 'asset_id',
+                'other_device_info', 'location_detail',
+                'cause', 'solution', 'external_repair_detail'
+            ]));
+        }
 
         RepairLog::create([
             'repair_id' => $repair->id,
@@ -421,6 +481,8 @@ class RepairController extends Controller
 
     public function rate(Request $request, Repair $repair)
     {
+        $this->authorizeRepairAccess($repair);
+
         $request->validate([
             'satisfaction_score' => 'required|integer|min:1|max:5',
             'satisfaction_comment' => 'nullable|string|max:500',
@@ -446,6 +508,7 @@ class RepairController extends Controller
 
     public function print(Request $request, Repair $repair)
     {
+        $this->authorizeRepairAccess($repair);
         $repair->load(['department', 'asset.deviceType', 'technician', 'requester', 'parts.sparePart', 'logs']);
         $printType = $request->query('type');
         if (!$printType) {

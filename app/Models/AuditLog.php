@@ -68,7 +68,24 @@ class AuditLog extends Model
             $request = $request ?? (app()->bound('request') ? request() : null);
 
             // Filter out sensitive fields
-            $hidden = ['password', 'remember_token', 'google_client_secret', 'thaid_client_secret', 'client_secret'];
+            $hidden = [
+                'password',
+                'remember_token',
+                'mfa_secret',
+                'password_setup_token',
+                'google_client_secret',
+                'thaid_client_secret',
+                'client_secret',
+                'mail_password',
+                'hosxp_db_password',
+                'moph_notify_secret_key',
+                'moph_alert_secret_key',
+                'line_notify_token',
+                'line_oa_channel_access_token',
+                'hardware_audit_api_token',
+                'secret_key',
+                'api_token',
+            ];
             if ($oldValues) {
                 foreach ($hidden as $key) {
                     unset($oldValues[$key]);

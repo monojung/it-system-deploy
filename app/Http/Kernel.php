@@ -66,5 +66,6 @@ class Kernel extends HttpKernel
         'verified' => \Illuminate\Auth\Middleware\EnsureEmailIsVerified::class,
         'role' => \App\Http\Middleware\CheckRole::class,
         'approved' => \App\Http\Middleware\EnsureAccountApproved::class,
+        'hardware.audit.api' => \App\Http\Middleware\AuthenticateHardwareAuditApi::class,
     ];
 }

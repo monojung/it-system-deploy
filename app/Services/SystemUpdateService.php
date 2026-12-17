@@ -929,6 +929,7 @@ class SystemUpdateService
             // Record Audit Log
             AuditLog::record(
                 'system_update',
+                'system_update',
                 "อัปเดตระบบสำเร็จเป็นเวอร์ชัน {$newVersion} (Commit: " . substr($newCommit, 0, 7) . ") ใช้เวลา {$duration} วินาที",
                 $updateRecord
             );
@@ -961,6 +962,7 @@ class SystemUpdateService
 
             AuditLog::record(
                 'system_update_failed',
+                'system_update',
                 "การอัปเดตระบบล้มเหลว: {$e->getMessage()}",
                 $updateRecord
             );
@@ -1578,19 +1580,24 @@ class SystemUpdateService
             'resources', 'routes', 'vendor', 'scripts', 'agent',
             'artisan', 'composer.json', 'composer.lock', 'server_init.php', 'index.php'
         ];
+        $realTargetDir = realpath($targetDir) ?: rtrim($targetDir, '/\\');
+        $normalizedTargetPrefix = rtrim(str_replace('\\', '/', $realTargetDir), '/') . '/';
+
         $firstSegments = [];
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $stat = $zip->statIndex($i);
-            $n = str_replace('\\', '/', ltrim($stat['name'], '/'));
-            $n = str_replace('../', '', $n);
-            if ($n === '' || $n === '.' || $n === './') {
+            $n = str_replace('\\', '/', ltrim((string) $stat['name'], '/'));
+            if (str_contains($n, "\0") || preg_match('/^[A-Za-z]:/', $n)) {
                 continue;
             }
-            $parts = explode('/', $n);
-            if (count($parts) > 1) {
-                $firstSegments[$parts[0]] = true;
+            $segments = array_values(array_filter(explode('/', $n), fn ($seg) => $seg !== '' && $seg !== '.'));
+            if (empty($segments) || in_array('..', $segments, true)) {
+                continue;
+            }
+            if (count($segments) > 1) {
+                $firstSegments[$segments[0]] = true;
             } else {
-                $firstSegments[$parts[0]] = false;
+                $firstSegments[$segments[0]] = false;
             }
         }
 
@@ -1606,21 +1613,49 @@ class SystemUpdateService
             $stat = $zip->statIndex($i);
             $rawName = $stat['name'];
 
-            // 1. แปลง Backslash (\) ทั้งหมดเป็น Forward Slash (/) ตามมาตรฐาน Posix ป้องกันโฟลเดอร์เพี้ยน
-            $normalized = str_replace('\\', '/', $rawName);
-            $normalized = ltrim($normalized, '/');
-
-            // 2. ป้องกัน Directory Traversal
-            $normalized = str_replace('../', '', $normalized);
-
-            if ($normalized === '' || $normalized === '.' || $normalized === './') {
+            // 1. แปลง Backslash (\) ทั้งหมดเป็น Forward Slash (/) และตรวจสอบ Directory Traversal (Zip-Slip)
+            if (str_contains($rawName, "\0")) {
+                $log("ข้ามไฟล์อันตราย (Null Byte): " . basename($rawName));
                 continue;
             }
+
+            $normalized = str_replace('\\', '/', $rawName);
+            $isDir = str_ends_with($normalized, '/') || substr($rawName, -1) === '\\' || substr($rawName, -1) === '/';
+            $normalized = ltrim($normalized, '/');
+
+            if (preg_match('/^[A-Za-z]:/', $normalized)) {
+                $log("ข้ามไฟล์อันตราย (Absolute Drive Path): {$rawName}");
+                continue;
+            }
+
+            // 2. ป้องกัน Directory Traversal (รวมกรณี ....// หรือ /../ ที่ str_replace รอบเดียวเอาไม่อยู่)
+            $rawSegments = explode('/', $normalized);
+            $safeSegments = [];
+            $hasTraversal = false;
+            foreach ($rawSegments as $segment) {
+                if ($segment === '' || $segment === '.') {
+                    continue;
+                }
+                if ($segment === '..') {
+                    $hasTraversal = true;
+                    break;
+                }
+                $safeSegments[] = $segment;
+            }
+
+            if ($hasTraversal || empty($safeSegments)) {
+                if ($hasTraversal) {
+                    $log("ปฏิเสธไฟล์อันตราย (Zip-Slip Traversal): {$rawName}");
+                }
+                continue;
+            }
+
+            $normalized = implode('/', $safeSegments) . ($isDir ? '/' : '');
 
             // ตัดโฟลเดอร์ wrapper ส่วนเกิน (ถ้ามี)
             if ($stripPrefix !== '' && str_starts_with($normalized, $stripPrefix)) {
                 $normalized = substr($normalized, strlen($stripPrefix));
-                if ($normalized === '' || $normalized === '.' || $normalized === './') {
+                if ($normalized === '' || $normalized === '.' || $normalized === './' || $normalized === '/') {
                     continue;
                 }
             }
@@ -1644,10 +1679,14 @@ class SystemUpdateService
                 continue;
             }
 
-            $destPath = rtrim($targetDir, '/\\') . '/' . $normalized;
+            $destPath = rtrim($realTargetDir, '/\\') . '/' . $normalized;
+            $normalizedDestPath = str_replace('\\', '/', $destPath);
+            if (!str_starts_with($normalizedDestPath, $normalizedTargetPrefix)) {
+                $log("ปฏิเสธปลายทางนอกโฟลเดอร์ระบบ: {$rawName}");
+                continue;
+            }
 
             // 3. กรณีเป็นไดเรกทอรี (ลงท้ายด้วย / หรือ \ ใน zip)
-            $isDir = str_ends_with($normalized, '/') || substr($rawName, -1) === '\\' || substr($rawName, -1) === '/';
             if ($isDir) {
                 if (!is_dir($destPath)) {
                     if (@mkdir($destPath, 0777, true)) {

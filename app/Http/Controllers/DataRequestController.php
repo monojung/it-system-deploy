@@ -101,14 +101,19 @@ class DataRequestController extends Controller
         $sampleName = null;
         if ($request->hasFile('sample_file')) {
             $file = $request->file('sample_file');
-            $sampleName = $file->getClientOriginalName();
-            $filename = 'sample_' . time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-            $path = 'uploads/data_requests_samples';
-            if (!file_exists(public_path($path))) {
-                mkdir(public_path($path), 0777, true);
+            $allowedSampleExts = ['jpg', 'jpeg', 'png', 'gif', 'pdf', 'xls', 'xlsx', 'csv', 'doc', 'docx', 'zip'];
+            $ext = strtolower($file->getClientOriginalExtension());
+            if (!in_array($ext, $allowedSampleExts, true)) {
+                return back()->withInput()->withErrors(['sample_file' => 'ชนิดไฟล์ตัวอย่างไม่ได้รับอนุญาต']);
             }
-            $file->move(public_path($path), $filename);
-            $samplePath = $path . '/' . $filename;
+            $sampleName = basename($file->getClientOriginalName());
+            $filename = 'sample_' . time() . '_' . uniqid() . '.' . $ext;
+            $dir = storage_path('app/private/data_requests_samples');
+            if (!is_dir($dir)) {
+                mkdir($dir, 0755, true);
+            }
+            $file->move($dir, $filename);
+            $samplePath = 'private/data_requests_samples/' . $filename;
         }
 
         $dataRequest = DataRequest::create([
@@ -225,7 +230,7 @@ class DataRequestController extends Controller
         $request->validate([
             'sql_query' => 'nullable|string',
             'admin_notes' => 'nullable|string|max:1000',
-            'result_file' => 'nullable|file|max:20480', // 20MB max
+            'result_file' => 'nullable|file|mimes:csv,txt,xls,xlsx,pdf,doc,docx,zip,json,jpg,jpeg,png|max:20480', // 20MB max
         ]);
 
         $dataRequest = DataRequest::findOrFail($id);
@@ -240,13 +245,18 @@ class DataRequestController extends Controller
 
         if ($request->hasFile('result_file')) {
             $file = $request->file('result_file');
-            $filename = 'data_' . $dataRequest->id . '_' . time() . '.' . $file->getClientOriginalExtension();
-            $path = 'uploads/data_requests';
-            if (!file_exists(public_path($path))) {
-                mkdir(public_path($path), 0777, true);
+            $allowedResultExts = ['csv', 'txt', 'xls', 'xlsx', 'pdf', 'doc', 'docx', 'zip', 'json', 'jpg', 'jpeg', 'png'];
+            $ext = strtolower($file->getClientOriginalExtension());
+            if (!in_array($ext, $allowedResultExts, true)) {
+                return back()->withErrors(['result_file' => 'ชนิดไฟล์ผลลัพธ์ไม่ได้รับอนุญาต (รองรับเฉพาะเอกสาร/ตาราง/รูปภาพ/ZIP)']);
             }
-            $file->move(public_path($path), $filename);
-            $updateData['result_file'] = $path . '/' . $filename;
+            $filename = 'data_' . $dataRequest->id . '_' . time() . '_' . uniqid() . '.' . $ext;
+            $dir = storage_path('app/private/data_requests');
+            if (!is_dir($dir)) {
+                mkdir($dir, 0755, true);
+            }
+            $file->move($dir, $filename);
+            $updateData['result_file'] = 'private/data_requests/' . $filename;
         }
 
         $dataRequest->update($updateData);
@@ -262,6 +272,76 @@ class DataRequestController extends Controller
         return back()->with('success', "บันทึกข้อมูลและปิดงานคำขอสารสนเทศเรียบร้อยแล้ว ผู้ขอสามารถดาวน์โหลดไฟล์ข้อมูลได้ทันที");
     }
 
+    /**
+     * Resolve a stored result/sample file safely from private storage (or legacy public uploads).
+     */
+    protected function resolveStoredFilePath(?string $relativePath): ?string
+    {
+        if (empty($relativePath)) {
+            return null;
+        }
+
+        $cleanRel = ltrim(str_replace('\\', '/', $relativePath), '/');
+        if (str_contains($cleanRel, '..') || str_contains($cleanRel, "\0")) {
+            return null;
+        }
+
+        $candidates = [
+            [storage_path('app/private'), storage_path('app/' . $cleanRel)],
+            [public_path('uploads'), public_path($cleanRel)],
+        ];
+
+        foreach ($candidates as [$allowedRoot, $fullPath]) {
+            $realRoot = realpath($allowedRoot);
+            $realFile = realpath($fullPath);
+            if ($realRoot !== false && $realFile !== false && is_file($realFile)) {
+                $rootPrefix = rtrim(str_replace('\\', '/', $realRoot), '/') . '/';
+                $normFile = str_replace('\\', '/', $realFile);
+                if (str_starts_with($normFile, $rootPrefix)) {
+                    return $realFile;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Validate that a user-provided HosXP SQL query is strictly single-statement read-only.
+     * Returns an error message string if rejected, or null if safe.
+     */
+    protected function validateReadOnlySql(string $sql): ?string
+    {
+        $trimmed = trim($sql);
+        if ($trimmed === '') {
+            return 'กรุณาระบุคำสั่ง SQL';
+        }
+
+        // Remove string literals when scanning for comments, semicolons, and keywords
+        $stripped = preg_replace("/'(?:\\\\.|''|[^'])*'|\"(?:\\\\.|\"\"|[^\"])*\"/", "''", $trimmed);
+        // Strip SQL comments (/* ... */, -- ..., # ...)
+        $stripped = preg_replace('/\/\*.*?\*\//s', ' ', (string) $stripped);
+        $stripped = preg_replace('/(--[^\r\n]*|#[^\r\n]*)/', ' ', (string) $stripped);
+        $stripped = trim((string) $stripped);
+
+        // Allow at most a single trailing semicolon (reject stacked multi-statements)
+        $withoutTrailingSemi = rtrim($stripped, "; \t\n\r");
+        if (str_contains($withoutTrailingSemi, ';')) {
+            return 'ไม่อนุญาตให้รันหลายคำสั่ง SQL พร้อมกัน (Stacked Queries) เพื่อความปลอดภัยของระบบ';
+        }
+
+        if (!preg_match('/^(SELECT|WITH|SHOW|DESCRIBE|EXPLAIN)\b/i', $withoutTrailingSemi)) {
+            return 'อนุญาตเฉพาะคำสั่งอ่านข้อมูล (SELECT / WITH / SHOW / DESCRIBE / EXPLAIN) เท่านั้น';
+        }
+
+        if (preg_match('/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|REPLACE|CREATE|GRANT|REVOKE|EXEC|EXECUTE|CALL|LOAD_FILE|OUTFILE|DUMPFILE|LOCK|UNLOCK|SET|HANDLER|PREPARE|DEALLOCATE|DO|SLEEP|BENCHMARK)\b/i', $withoutTrailingSemi, $matches)) {
+            $bad = strtoupper($matches[1]);
+            return "ไม่อนุญาตให้ใช้คำสั่ง {$bad} เพื่อความปลอดภัยของระบบ";
+        }
+
+        return null;
+    }
+
     public function downloadResult($id)
     {
         $user = Auth::user();
@@ -271,7 +351,8 @@ class DataRequestController extends Controller
             abort(403, 'คุณไม่มีสิทธิ์ดาวน์โหลดไฟล์นี้');
         }
 
-        if (empty($dataRequest->result_file) || !file_exists(public_path($dataRequest->result_file))) {
+        $resolvedPath = $this->resolveStoredFilePath($dataRequest->result_file);
+        if ($resolvedPath === null) {
             return back()->withErrors(['download' => 'ไม่พบไฟล์ข้อมูลผลลัพธ์ในระบบ']);
         }
 
@@ -279,7 +360,7 @@ class DataRequestController extends Controller
 
         AuditLog::record('download', 'data_requests', "ดาวน์โหลดผลลัพธ์คำขอข้อมูล {$dataRequest->request_no} (ครั้งที่ {$dataRequest->download_count})", $dataRequest);
 
-        return response()->download(public_path($dataRequest->result_file));
+        return response()->download($resolvedPath);
     }
 
     public function downloadSample($id)
@@ -291,15 +372,16 @@ class DataRequestController extends Controller
             abort(403, 'คุณไม่มีสิทธิ์ดาวน์โหลดไฟล์นี้');
         }
 
-        if (empty($dataRequest->sample_file) || !file_exists(public_path($dataRequest->sample_file))) {
+        $resolvedPath = $this->resolveStoredFilePath($dataRequest->sample_file);
+        if ($resolvedPath === null) {
             return back()->withErrors(['download' => 'ไม่พบไฟล์ตัวอย่างที่แนบไว้ในระบบ']);
         }
 
         AuditLog::record('download_sample', 'data_requests', "ดาวน์โหลดไฟล์ตัวอย่าง/แบบฟอร์มคำขอข้อมูล {$dataRequest->request_no}: {$dataRequest->sample_filename}", $dataRequest);
 
         return response()->download(
-            public_path($dataRequest->sample_file),
-            $dataRequest->sample_filename ?: basename($dataRequest->sample_file)
+            $resolvedPath,
+            $dataRequest->sample_filename ?: basename($resolvedPath)
         );
     }
 
@@ -375,8 +457,11 @@ class DataRequestController extends Controller
             abort(403, 'ไม่สามารถยกเลิกคำขอนี้ได้');
         }
 
-        if ($dataRequest->result_file && file_exists(public_path($dataRequest->result_file))) {
-            @unlink(public_path($dataRequest->result_file));
+        if ($resolvedResult = $this->resolveStoredFilePath($dataRequest->result_file)) {
+            @unlink($resolvedResult);
+        }
+        if ($resolvedSample = $this->resolveStoredFilePath($dataRequest->sample_file)) {
+            @unlink($resolvedSample);
         }
 
         $reqNo = $dataRequest->request_no;
@@ -394,30 +479,25 @@ class DataRequestController extends Controller
         }
 
         $sql = trim($request->input('sql_query', ''));
-        if (empty($sql)) {
-            return response()->json(['success' => false, 'message' => 'กรุณาระบุคำสั่ง SQL'], 422);
+        if ($sqlError = $this->validateReadOnlySql($sql)) {
+            return response()->json(['success' => false, 'message' => $sqlError], 422);
         }
 
-        // Security check
         $normalized = strtoupper($sql);
-        $forbiddenKeywords = ['INSERT ', 'UPDATE ', 'DELETE ', 'DROP ', 'ALTER ', 'TRUNCATE ', 'REPLACE ', 'GRANT ', 'REVOKE ', 'EXEC '];
-        foreach ($forbiddenKeywords as $bad) {
-            if (str_contains($normalized, $bad)) {
-                return response()->json(['success' => false, 'message' => "ไม่อนุญาตให้ใช้คำสั่ง {$bad} เพื่อความปลอดภัยของระบบ"], 422);
-            }
-        }
-
-        if (!str_starts_with($normalized, 'SELECT') && !str_starts_with($normalized, 'WITH') && !str_starts_with($normalized, 'SHOW') && !str_starts_with($normalized, 'DESCRIBE') && !str_starts_with($normalized, 'EXPLAIN')) {
-            return response()->json(['success' => false, 'message' => 'อนุญาตเฉพาะคำสั่ง SELECT/WITH เท่านั้น'], 422);
-        }
+        $cleanSql = rtrim($sql, "; \t\n\r");
 
         try {
             $hosxpService = app(\App\Services\HosxpService::class);
             $pdo = $hosxpService->getConnection();
+            try {
+                $pdo->exec('SET SESSION TRANSACTION READ ONLY');
+            } catch (\Throwable $e) {
+                // Ignore if DB driver/permissions do not support session read-only mode
+            }
 
-            $previewSql = $sql;
-            if ((str_starts_with($normalized, 'SELECT') || str_starts_with($normalized, 'WITH')) && !str_contains($normalized, 'LIMIT')) {
-                $previewSql = "SELECT * FROM ({$sql}) AS _preview_subquery LIMIT 20";
+            $previewSql = $cleanSql;
+            if ((str_starts_with($normalized, 'SELECT') || str_starts_with($normalized, 'WITH')) && !preg_match('/\bLIMIT\b/i', $normalized)) {
+                $previewSql = "SELECT * FROM ({$cleanSql}) AS _preview_subquery LIMIT 20";
             }
 
             $start = microtime(true);
@@ -429,6 +509,8 @@ class DataRequestController extends Controller
             if (!empty($rows)) {
                 $columns = array_keys($rows[0]);
             }
+
+            AuditLog::record('execute_sql', 'data_requests', "รัน SQL Preview สำหรับคำขอข้อมูล #{$id} (" . count($rows) . " แถว)", DataRequest::find($id));
 
             return response()->json([
                 'success' => true,
@@ -454,33 +536,31 @@ class DataRequestController extends Controller
 
         $dataRequest = DataRequest::findOrFail($id);
         $sql = trim($request->input('sql_query', ''));
-        if (empty($sql)) {
-            return back()->withErrors(['sql_query' => 'กรุณาระบุคำสั่ง SQL ก่อนประมวลผลสกัดข้อมูล']);
+        if ($sqlError = $this->validateReadOnlySql($sql)) {
+            return back()->withErrors(['sql_query' => $sqlError]);
         }
 
-        // Security check
-        $normalized = strtoupper($sql);
-        $forbiddenKeywords = ['INSERT ', 'UPDATE ', 'DELETE ', 'DROP ', 'ALTER ', 'TRUNCATE ', 'REPLACE ', 'GRANT ', 'REVOKE '];
-        foreach ($forbiddenKeywords as $bad) {
-            if (str_contains($normalized, $bad)) {
-                return back()->withErrors(['sql_query' => "ไม่อนุญาตให้ใช้คำสั่ง {$bad} เพื่อความปลอดภัยของระบบ"]);
-            }
-        }
+        $cleanSql = rtrim($sql, "; \t\n\r");
 
         try {
             $hosxpService = app(\App\Services\HosxpService::class);
             $pdo = $hosxpService->getConnection();
+            try {
+                $pdo->exec('SET SESSION TRANSACTION READ ONLY');
+            } catch (\Throwable $e) {
+                // Ignore if DB driver/permissions do not support session read-only mode
+            }
 
-            $stmt = $pdo->query($sql);
+            $stmt = $pdo->query($cleanSql);
 
-            $dir = public_path('uploads/data_requests');
-            if (!file_exists($dir)) {
-                mkdir($dir, 0777, true);
+            $dir = storage_path('app/private/data_requests');
+            if (!is_dir($dir)) {
+                mkdir($dir, 0755, true);
             }
 
             $filename = 'data_req_' . $dataRequest->id . '_' . date('Ymd_His') . '.csv';
             $fullPath = $dir . '/' . $filename;
-            $relativeFile = 'uploads/data_requests/' . $filename;
+            $relativeFile = 'private/data_requests/' . $filename;
 
             $fp = fopen($fullPath, 'w');
             fputs($fp, "\xEF\xBB\xBF"); // UTF-8 BOM

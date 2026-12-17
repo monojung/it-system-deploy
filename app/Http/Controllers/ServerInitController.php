@@ -6,6 +6,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 
 class ServerInitController extends Controller
@@ -15,17 +17,43 @@ class ServerInitController extends Controller
      */
     public function init(Request $request)
     {
-        $expectedKey = env('SERVER_INIT_KEY', 'thc11143');
-        $providedKey = $request->query('key');
+        $throttleKey = 'server-init|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+            $seconds = RateLimiter::availableIn($throttleKey);
+            return response()->make(
+                $this->renderHtml(
+                    '⛔ ระงับคำขอชั่วคราว (Too Many Requests)',
+                    'error',
+                    [
+                        'ข้อความแจ้งเตือน' => "มีการระบุ Security Key ผิดหลายครั้ง กรุณารออีก {$seconds} วินาที",
+                    ],
+                    ''
+                ),
+                429,
+                ['Content-Type' => 'text/html; charset=utf-8']
+            );
+        }
 
-        if (empty($providedKey) || !hash_equals((string)$expectedKey, (string)$providedKey)) {
+        $configuredKey = env('SERVER_INIT_KEY');
+        $expectedKey = (!empty($configuredKey))
+            ? (string) $configuredKey
+            : (app()->isProduction() ? '' : 'thc11143');
+        $providedKey = (string) ($request->query('key') ?? '');
+
+        if ($expectedKey === '' || $providedKey === '' || !hash_equals($expectedKey, $providedKey)) {
+            RateLimiter::hit($throttleKey, 60);
+
+            $hint = ($expectedKey === '')
+                ? 'ยังไม่ได้กำหนดค่า <code>SERVER_INIT_KEY</code> ในไฟล์ <code>.env</code> บนเซิร์ฟเวอร์ Production'
+                : 'กรุณาระบุคีย์ยืนยันความปลอดภัยให้ตรงกับค่า <code>SERVER_INIT_KEY</code> ในไฟล์ <code>.env</code>';
+
             return response()->make(
                 $this->renderHtml(
                     '⛔ ปฏิเสธการเข้าถึง (Unauthorized)',
                     'error',
                     [
                         'ข้อความแจ้งเตือน' => 'Security Key ไม่ถูกต้อง หรือไม่ได้ระบุในคำขอ',
-                        'คำแนะนำ' => 'กรุณาระบุคีย์ยืนยันความปลอดภัยใน URL เช่น: <code>/server-init?key=thc11143</code>',
+                        'คำแนะนำ' => $hint,
                     ],
                     ''
                 ),
@@ -33,6 +61,8 @@ class ServerInitController extends Controller
                 ['Content-Type' => 'text/html; charset=utf-8']
             );
         }
+
+        RateLimiter::clear($throttleKey);
 
         $logs = [];
         $hasErrors = false;
@@ -143,20 +173,31 @@ class ServerInitController extends Controller
 
             return response()->make($html, 200, ['Content-Type' => 'text/html; charset=utf-8']);
         } catch (Throwable $fatal) {
+            Log::error('ServerInit fatal error: ' . $fatal->getMessage(), [
+                'exception' => get_class($fatal),
+                'file' => $fatal->getFile(),
+                'line' => $fatal->getLine(),
+            ]);
+
+            $isDebug = (bool) config('app.debug', false);
+            $summary = [
+                'PHP Version' => PHP_VERSION,
+                'Laravel Version' => app()->version(),
+                'Error Type' => get_class($fatal),
+                'Error Message' => $isDebug ? htmlspecialchars($fatal->getMessage()) : 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์ กรุณาตรวจสอบ storage/logs/laravel.log',
+            ];
+            if ($isDebug) {
+                $summary['File & Line'] = basename($fatal->getFile()) . ':' . $fatal->getLine();
+            }
+
             $fatalHtml = $this->renderHtml(
                 '❌ เกิดข้อผิดพลาดร้ายแรง (Fatal Server Error)',
                 'error',
-                [
-                    'PHP Version' => PHP_VERSION,
-                    'Laravel Version' => app()->version(),
-                    'Error Type' => get_class($fatal),
-                    'Error Message' => $fatal->getMessage(),
-                    'File & Line' => basename($fatal->getFile()) . ':' . $fatal->getLine(),
-                ],
-                "Stack Trace:\n" . $fatal->getTraceAsString()
+                $summary,
+                $isDebug ? ("Stack Trace:\n" . $fatal->getTraceAsString()) : ''
             );
 
-            return response()->make($fatalHtml, 200, ['Content-Type' => 'text/html; charset=utf-8']);
+            return response()->make($fatalHtml, 500, ['Content-Type' => 'text/html; charset=utf-8']);
         }
     }
 

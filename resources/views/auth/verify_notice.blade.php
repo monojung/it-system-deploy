@@ -326,8 +326,8 @@
                 </div>
             </div>
 
-            <!-- Quick Password Setup Button -->
-            @if(!empty($devSetupUrl))
+            <!-- Quick Password Setup Button (Local Development Only) -->
+            @if(app()->isLocal() && !empty($devSetupUrl))
                 <div style="background: linear-gradient(135deg, #f0fdf4 0%, #ecfeff 100%); border: 2px solid #86efac; border-radius: 14px; padding: 18px 16px; margin-bottom: 22px; text-align: center; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.15);">
                     <div style="font-size: 13px; font-weight: 700; color: #166534; margin-bottom: 6px; display: flex; align-items: center; justify-content: center; gap: 6px;">
                         <i class="bi bi-shield-check" style="font-size: 18px;"></i>
